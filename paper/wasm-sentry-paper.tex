@@ -1,0 +1,1316 @@
+\documentclass[10pt]{article}
+
+% ---------------------------------------------------------------- layout
+\usepackage[a4paper,textwidth=14.2cm,textheight=24.6cm,top=2.6cm,headsep=0.8cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage[font=small,labelfont=bf,labelsep=colon,skip=6pt]{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.misc}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage[round]{natbib}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{float}
+\definecolor{linkred}{HTML}{C0392B}
+\definecolor{linkblue}{HTML}{1F5FAD}
+\usepackage[colorlinks=true,linkcolor=linkred,citecolor=linkblue,urlcolor=linkblue]{hyperref}
+
+\setcitestyle{authoryear,round,semicolon,aysep={},yysep={,}}
+\setlength{\bibsep}{1pt}
+\setlength{\parindent}{1.2em}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}{\normalsize\itshape}{\thesubsubsection}{0.8em}{}
+\titlespacing*{\section}{0pt}{12pt plus 3pt minus 2pt}{5pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 2pt}{3pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[LE,RO]{\small\thepage}
+\fancyhead[RE,LO]{\small\itshape Wasm-Sentry: Explainable In-Browser Detection of WebAssembly Cryptojacking}
+\renewcommand{\headrulewidth}{0pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+
+\begin{document}
+
+% ---------------------------------------------------------------- title
+\thispagestyle{plain}
+\begin{center}
+{\LARGE Wasm-Sentry: Explainable In-Browser Detection\\[3pt]
+of WebAssembly Cryptojacking through Static\\[3pt]
+Kernel Analysis and Runtime Corroboration\par}
+\vspace{16pt}
+{\large Chethana M\textsuperscript{1*}, Amogh Bhat Nagri\textsuperscript{2}, Aryan Pillai\textsuperscript{2},\\[2pt]
+Abhay Singh\textsuperscript{2} and Ashwini Kumar\textsuperscript{2}\par}
+\vspace{10pt}
+{\normalsize
+\textsuperscript{1}Assistant Professor, Department of Information Science and Engineering,\\
+Bangalore Institute of Technology, K.R.\ Road, V.V.\ Puram, Bengaluru 560004, India.\\[4pt]
+\textsuperscript{2}Department of Information Science and Engineering,\\
+Bangalore Institute of Technology, K.R.\ Road, V.V.\ Puram, Bengaluru 560004, India.\\[8pt]
+\textsuperscript{*}Corresponding author and project guide.\par}
+\end{center}
+
+\vspace{6pt}
+\begin{center}\textbf{Abstract}\end{center}
+\vspace{-4pt}
+{\small\leftskip=1.4em\rightskip=1.4em
+WebAssembly gives web pages near-native speed, and the same property makes it the
+preferred vehicle for in-browser cryptocurrency mining that runs without the
+visitor's consent. Existing detectors mostly run on crawlers or return a bare verdict, and
+many re-fetch module URLs, missing code assembled in memory or compiled
+inside Web Workers. This
+paper presents Wasm-Sentry, a browser extension and a dependency-free analysis
+engine that captures the exact bytes handed to the WebAssembly runtime,
+including inside workers; decodes every function and builds an exact control-flow
+graph; locates the module's compute kernel; and scores it with rules that each
+carry the measurements that triggered them. Because a legitimate image codec was
+found to contain a loop that is statically indistinguishable from a hashing kernel,
+a high verdict requires corroboration: either mining infrastructure (shared memory,
+atomics, a socket import) or sustained, fanned-out execution observed at run time.
+On a corpus of 8{,}361 benign and 76 verified malicious modules, the rules flag all
+38 CryptoNight variants and score real SQLite and Rust image-codec builds as benign
+and low, but miss every Equihash miner, a gap we characterise rather than hide. A
+logistic-regression classifier over the same 73 features reaches an F1 of 0.379
+against 0.176 for the rules under identical folds, yet with only 14 distinct
+training positives it is deliberately not shipped. The engine parses 2.4\,MB of
+compiled Rust in 399\,ms and adds 58\,KB to the extension.\par}
+
+\vspace{8pt}
+{\small\leftskip=1.4em\rightskip=1.4em
+\textbf{Keywords:} WebAssembly, Cryptojacking, Browser Security, Static Analysis,
+Runtime Monitoring, Explainable Detection, Malware Classification\par}
+
+\vspace{6pt}
+
+% ================================================================ 1
+\section{Introduction}\label{sec:intro}
+
+WebAssembly (Wasm) is a compact, stack-based binary instruction format that every
+major browser now executes alongside JavaScript \citep{haas2017}. It was designed to
+let C, C++ and Rust code run on the web at close to native speed, and it has
+delivered on that promise: games, video editors, CAD tools, databases and image
+codecs are routinely compiled to Wasm and shipped as part of ordinary web pages
+\citep{musch2019dimva,hilbig2021}. The same properties---speed, opacity to casual
+inspection, and the absence of any install step---also made WebAssembly the
+dominant implementation vehicle for \emph{cryptojacking}: mining cryptocurrency on
+a visitor's processor without meaningful consent
+\citep{eskandari2018,konoth2018,hong2018}. Early measurement found that over half
+of the Wasm modules on popular sites were used for mining \citep{musch2019dimva},
+and later campaigns at internet scale were traced to thousands of compromised
+sites \citep{bijmans2019}.
+
+Cryptojacking is a privacy and resource harm rather than a data breach, but its
+costs are real. A miner saturates every available core for as long as the tab is
+open, draining batteries, heating devices and degrading the responsiveness of
+everything else on the machine \citep{papadopoulos2019,tekiner2021}. Because the
+payload is compiled, a user who opens developer tools sees a block of bytes rather
+than readable code; because miners are frequently injected into otherwise
+legitimate sites through compromised third-party scripts, the site operator may
+not know either \citep{bijmans2019,ohm2020}.
+
+The research community responded with a sequence of detectors, surveyed in
+Section~\ref{sec:related}. Most share two properties that limit their use as an
+everyday defence. First, many observe WebAssembly from outside the page---by
+crawling, or by re-fetching module URLs seen on the network---and therefore miss
+modules that never cross the network as a file: bytes decoded from base64, pulled
+over a WebSocket, wrapped in a \code{blob:} URL, or compiled inside a Web Worker
+where page-level instrumentation does not reach. Second, the stronger detectors are
+learned classifiers whose output is a label. A label is difficult to act on: a
+developer whose site is flagged cannot check it, and a user cannot tell a miner
+from a video codec that is also busy. Both problems are compounded by evaluation
+practices that inflate reported accuracy, such as near-duplicate leakage between
+training and test sets and the neglect of base rates
+\citep{arp2022,axelsson2000,allamanis2019}.
+
+This paper describes Wasm-Sentry, a system built to address these limitations in
+the setting where they matter most: inside the user's own browser, on the page
+they are visiting, at the moment the code runs. Its central design commitment is
+that \emph{every verdict must be accompanied by the measurements that produced
+it}, and its central empirical finding is that static shape alone cannot carry a
+high-confidence accusation. The contributions are:
+
+\begin{enumerate}[label=(\roman*),leftmargin=2.2em]
+\item An API-boundary capture layer for Chrome's Manifest~V3 that intercepts all
+five WebAssembly compilation entry points in the page's own JavaScript world and
+transparently carries the same hooks into classic, module and nested Web Workers
+(Section~\ref{sec:arch}).
+\item A total, dependency-free Wasm decoder and single-pass control-flow-graph
+builder written in TypeScript, which runs unchanged in the extension, in Node and
+under test, and from which both the detector's features and the human-readable
+disassembly are derived (Section~\ref{sec:engine}).
+\item A detection model built on \emph{corroboration rather than accumulation}:
+twelve static, five runtime and seven JavaScript rules, each emitting evidence,
+combined by a saturating aggregate that requires two independent strong findings
+to reach the critical band (Sections~\ref{sec:rules}--\ref{sec:runtime}).
+\item A leakage-controlled corpus pipeline and an interpretable linear classifier
+evaluated against the rules on identical folds, together with a frank account of
+why no model is shipped (Sections~\ref{sec:ml} and~\ref{sec:eval}).
+\item An empirical characterisation of where static analysis stops working: a
+legitimate image-codec loop indistinguishable from a hashing kernel, and an entire
+miner family (Equihash) that the calibrated rules do not see.
+\end{enumerate}
+
+Sections~\ref{sec:primer}--\ref{sec:threat} give background, related work and the threat model; Sections~\ref{sec:arch}--\ref{sec:ml} present the system; Section~\ref{sec:eval} evaluates it; and Sections~\ref{sec:discussion}--\ref{sec:conclusion} discuss and conclude.
+
+% ================================================================ 2
+\section{WebAssembly and In-Browser Mining: A Primer}\label{sec:primer}
+
+\subsection{The execution model relevant to analysis}
+
+A WebAssembly module is a sequence of typed sections: function signatures, imports,
+function declarations, tables, a linear memory, globals, exports, function bodies
+and data segments \citep{rossberg2019}. Code interacts with the outside world only
+through imported functions supplied by JavaScript, and exposes itself only through
+exported functions. Memory is a single contiguous byte array measured in 64\,KiB
+pages; it may declare a maximum, grow at run time with \code{memory.grow}, and, if
+declared \emph{shared}, be accessed concurrently from several workers using atomic
+instructions.
+
+Two properties of the format make it unusually amenable to static analysis. First,
+control flow is \emph{structured}: there is no arbitrary jump. Every branch
+(\code{br}, \code{br\_if}, \code{br\_table}) names an enclosing \code{block},
+\code{loop} or \code{if} by relative depth, so the control-flow graph of a function
+can be recovered exactly in a single pass, without the indirect-jump resolution
+that makes native binary analysis expensive. A \code{loop} construct that the
+decoder reports is a loop the engine will execute. Second, the instruction set is
+small and typed, so an instruction stream can be summarised meaningfully by the
+share of instructions in each category---integer arithmetic, bitwise operations,
+floating point, memory access, calls, atomics and SIMD.
+
+Pages obtain a compiled module through one of five JavaScript entry points:
+\code{WebAssembly.instantiate}, \code{instantiateStreaming}, \code{compile},
+\code{compileStreaming}, and the synchronous \code{new WebAssembly.Module}. Every
+module that executes passes through one of them, whatever the origin of its bytes.
+
+\subsection{Anatomy of a browser miner}
+
+A browser miner has three parts. A \emph{kernel} computes a proof-of-work hash
+function such as CryptoNight, RandomX, Argon2d, yespower or Equihash. A
+\emph{scheduler} in JavaScript reads \code{navigator.hardwareConcurrency} and starts
+one Web Worker per core, each instantiating the kernel. A \emph{transport}, usually
+a WebSocket to a pool or proxy, receives jobs and returns shares
+\citep{ruth2018,konoth2018}. The kernel is the part that must be fast and is
+therefore the part compiled to WebAssembly.
+
+The hash functions differ in shape. CryptoNight and its descendants are dominated
+by tight loops of shifts, rotations, XORs and integer additions over a 2\,MiB
+scratchpad; RandomX executes randomly generated programs in a virtual machine;
+Argon2d is memory-hard; and Equihash is a memory-bound generalised birthday problem
+whose inner work is sorting and collision search rather than bit mixing. This
+heterogeneity is the reason a single static signature does not cover the space, and
+it reappears in our results in Section~\ref{sec:rq3}.
+
+% ================================================================ 3
+\section{Related Work}\label{sec:related}
+
+\subsection{Measurement studies of cryptojacking}
+
+The first systematic studies of browser mining were measurement efforts.
+\citet{eskandari2018} documented the rise of Coinhive-style scripts;
+\citet{ruth2018} estimated their prevalence and revenue from crawls of the Alexa
+top lists; and \citet{musch2019dimva} found that WebAssembly, then newly deployed,
+was used predominantly for mining. \citet{hong2018} built CMTracker, which combined
+a hash-function profiler with a stack-structure profiler to discover thousands of
+mining pages missed by blocklists, and \citet{bijmans2019} identified campaigns that
+had compromised thousands of sites through shared infrastructure.
+\citet{tekiner2021} systematised the area and observed that defences lagged behind
+attacker adaptation. These studies established the threat and the dominance of
+WebAssembly kernels, but their instruments run on crawler infrastructure rather
+than in an end user's browser.
+
+\subsection{Detection systems}
+
+Detection systems fall into static, dynamic and learned families
+(Table~\ref{tab:related}). MineSweeper \citep{konoth2018} identifies the
+cryptographic primitives of known mining algorithms inside Wasm code and monitors
+CPU cache events to observe the memory behaviour of hashing. SEISMIC
+\citep{wang2018seismic} instruments Wasm modules in-line to profile their
+instruction mix at run time and interrupt suspected mining. Outguard
+\citep{kharraz2019} trains a classifier on dynamic features such as hashing-function
+execution, worker creation and WebSocket use, gathered by an instrumented browser.
+MinerRay \citep{romano2020minerray} performs semantics-aware static analysis
+across JavaScript and WebAssembly to recognise hashing behaviour that survives
+syntactic obfuscation. MINOS \citep{naseem2021} converts a Wasm binary into a
+grayscale image and classifies it with a lightweight convolutional network, aiming
+for real-time operation.
+
+\begin{table}[t]
+\centering\small
+\caption{Positioning of Wasm-Sentry against representative cryptojacking detectors. ``Evidence'' indicates whether each verdict is accompanied by the measurements that caused it.}\label{tab:related}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xll@{}}
+\toprule
+System & Primary signal & Setting & Evidence \\
+\midrule
+CMTracker \citep{hong2018} & Hash-function and call-stack profiling at run time & Crawler & Partial \\
+MineSweeper \citep{konoth2018} & Cryptographic primitives in Wasm; CPU cache events & Analysis host & Partial \\
+SEISMIC \citep{wang2018seismic} & In-lined Wasm instruction profiling & Browser proxy & Partial \\
+Outguard \citep{kharraz2019} & SVM over dynamic browser features & Crawler & No \\
+MinerRay \citep{romano2020minerray} & Semantic hashing analysis across JS and Wasm & Offline & Partial \\
+MINOS \citep{naseem2021} & CNN over the binary rendered as an image & Browser & No \\
+\textbf{Wasm-Sentry} & CFG kernel shape, corroborated by runtime behaviour & User's browser & Yes \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Program analysis for WebAssembly}
+
+A separate line of work treats WebAssembly as a target for program analysis.
+\citet{lehmann2020} showed that memory-safety vulnerabilities in source languages
+remain exploitable inside Wasm's linear memory because many native mitigations are
+absent. \citet{lehmann2019wasabi} built Wasabi, a dynamic analysis framework based
+on binary instrumentation, and \citet{brito2022wasmati} built Wasmati, a static
+vulnerability scanner based on code property graphs. \citet{hilbig2021} collected
+WasmBench, a corpus of more than eight thousand real-world binaries, which we use
+as our benign pool. On the offensive side, \citet{romano2022wobfuscator} showed
+that JavaScript malware can be partially translated into WebAssembly to evade
+JavaScript detectors, and \citet{bhansali2022} studied obfuscation applied to Wasm
+itself. Both results argue for analysing the compiled code that actually executes
+rather than relying on JavaScript signatures.
+
+\subsection{Machine learning in security and its evaluation pitfalls}
+
+Learned detectors for executable code range from feature-based models to end-to-end
+networks over raw bytes \citep{raff2018}, and transformer encoders pretrained by
+masked-token prediction \citep{vaswani2017,devlin2019} have been applied to
+instruction sequences. A substantial methodological literature cautions that such
+results are fragile. \citet{sommer2010} argued that anomaly detection in security
+is unlike other ML settings because errors are costly and ground truth is scarce;
+\citet{axelsson2000} showed that the base rate of attacks dominates the usefulness
+of any alarm; \citet{pendlebury2019} demonstrated temporal and spatial bias in
+malware classification; \citet{allamanis2019} quantified how code duplication
+between training and test inflates results; and \citet{arp2022} catalogued ten
+common pitfalls, including data snooping, spurious correlations and inappropriate
+baselines. For explainability, post-hoc attribution methods such as LIME and SHAP
+\citep{ribeiro2016,lundberg2017} are widely used, but \citet{rudin2019} argues that
+for high-stakes decisions an inherently interpretable model is preferable to an
+explained black box.
+
+\subsection{Where this work sits}
+
+Wasm-Sentry combines a static detector in the spirit of MineSweeper and MinerRay
+with runtime corroboration in the spirit of SEISMIC and Outguard, but runs both
+inside an unmodified consumer browser as an extension, and holds itself to an
+interpretability standard closer to \citet{rudin2019} than to post-hoc explanation.
+Its evaluation follows the recommendations of \citet{arp2022}: deduplication and
+near-duplicate clustering before splitting, standardisation fitted inside each
+fold, a strong non-learned baseline scored on the same folds, and a refusal to
+report a detection rate the data cannot support.
+
+% ================================================================ 4
+\section{Threat Model and Design Requirements}\label{sec:threat}
+
+\subsection{Adversary}
+
+We consider a web adversary who controls some or all of the code served to a page,
+either as the site operator or by compromising a third-party script, and who wishes
+to run a proof-of-work kernel on the visitor's machine without detection. The
+adversary may (a)~deliver the module from any URL, including cache-busted,
+single-use, \code{blob:} and \code{data:} URLs; (b)~assemble the bytes in memory
+from base64, XHR or a WebSocket; (c)~compile it inside classic, module or nested Web
+Workers; (d)~rename or minify exports, strip the name section, and diversify the
+binary; and (e)~obfuscate the JavaScript loader. We assume the browser and the
+extension themselves are not compromised. The adversary can forge any message that
+originates in the page's JavaScript world, including messages that impersonate the
+extension's own capture traffic.
+
+\subsection{Requirements}
+
+From this model and the shortcomings identified in Section~\ref{sec:related} we
+derive six requirements.
+
+\begin{description}[leftmargin=1.2em,itemsep=1pt]
+\item[R1 Complete capture.] Analyse the exact bytes the engine receives, regardless of how they were delivered, including inside workers.
+\item[R2 Transparency.] Do not change what the page observes, except where a measured benefit justifies it, and then reversibly and with an off switch.
+\item[R3 Explainability.] Every finding states the numbers that triggered it; no verdict rests on an opaque score.
+\item[R4 Conservatism.] A false accusation of a legitimate site costs more than a missed miner; thresholds must sit well clear of ordinary compiled code.
+\item[R5 Locality and privacy.] Analysis runs on the user's machine; nothing is uploaded by default, and source code read from pages is measured and discarded.
+\item[R6 Honest measurement.] No detection rate is claimed that a labelled corpus of adequate size has not measured.
+\end{description}
+
+% ================================================================ 5
+\section{Architecture of Wasm-Sentry}\label{sec:arch}
+
+Wasm-Sentry consists of three npm workspace packages: \code{core}, a
+zero-dependency analysis engine; \code{extension}, a Chrome Manifest~V3 extension;
+and \code{backend}, an optional Node.js service. The same engine function,
+\code{analyzeWasm}, is called by all three hosts, so a verdict computed in the
+backend or in a test is exactly the verdict the browser reaches.
+Figure~\ref{fig:system} shows the complete system.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/system-design.png}
+\caption{System design of Wasm-Sentry. Capture hooks in the page's main world and in every instrumented worker forward bytes through an isolated-world bridge to the service worker, which verifies, stores and analyses them with the shared engine, then presents results through the badge, notifications, popup and dashboard. The backend is optional and runs the same engine.}\label{fig:system}
+\end{figure}
+
+\subsection{Placement across execution contexts}
+
+Chrome partitions extension code into contexts with different capabilities, and
+the placement of each component is dictated by what it must touch
+(Table~\ref{tab:contexts}). Only the page's \emph{main world} shares the page's
+\code{WebAssembly}, \code{Worker} and \code{WebSocket} objects, so all hooks live
+there and are injected by a content script declared with \code{"world": "MAIN"} at
+\code{document\_start}, before any page script runs. Content scripts do not execute
+inside workers, which motivates the worker instrumentation of
+Section~\ref{sec:workers}. The service worker is the only trusted, persistent
+context, but Manifest~V3 terminates it after roughly thirty seconds of idleness;
+rather than fight this lifecycle with keep-alive tricks, every handler is short and
+stateless and writes through to IndexedDB.
+
+\begin{table}[t]
+\centering\small
+\caption{Placement of components across Chrome execution contexts.}\label{tab:contexts}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Context & Components & Reason \\
+\midrule
+Page main world & Capture, worker, runtime, socket and script hooks & Only this world shares the page's \code{WebAssembly}, \code{Worker} and \code{WebSocket} objects \\
+Worker global scope & Prelude with the same capture and timing hooks & Content scripts never run inside workers \\
+Isolated world & Bridge & Can use \code{chrome.runtime} messaging and validate page data \\
+Service worker & Sniffing, hashing, storage, analysis, alerts & Trusted and shared across pages \\
+Extension pages & Popup and dashboard & Render stored results \\
+Node.js (optional) & REST API, job queue, SQLite store & Long-term storage and re-analysis \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Capturing modules at the API boundary}
+
+The capture layer replaces the five WebAssembly entry points with wrappers that
+copy the incoming buffer, call the original with the original arguments, and post
+the copy for analysis off the critical path. For the streaming variants the
+wrapper clones the \code{Response} and reads the clone, so the engine still
+receives the original stream. Wrappers swallow their own exceptions and preserve
+function names, arity and property descriptors, so feature detection and
+error-handling code in the page behaves as before (R2). Within a frame, captures
+are de-duplicated by a 64-bit FNV-1a fingerprint and rate-limited to sixty per
+minute, which bounds the cost a hostile page can impose by compiling the same
+module repeatedly.
+
+Unlike re-fetching URLs seen by \code{webRequest}, this sees bytes that never crossed the network and guarantees that the analysed bytes are the ones that ran. A metadata-only network observer remains, so that a module the hooks missed is reported as not analysed rather than silently omitted.
+
+\subsection{Carrying the hooks into Web Workers}\label{sec:workers}
+
+Worker fan-out is how a single page saturates every core, which makes a worker the
+natural place to hide a kernel. Wasm-Sentry wraps the \code{Worker} constructor
+so that each worker starts from a small \code{blob:} shim (Figure~\ref{fig:worker}).
+The shim installs the same capture and timing hooks in the worker's global scope,
+restores the base URL so that relative imports resolve as the page intended,
+buffers messages that arrive during start-up so none are lost, and then loads the
+script the page originally asked for. Captures travel back on a private
+\code{postMessage} channel that the wrapper intercepts before any page listener
+can observe it. Nested workers are handled recursively by the same mechanism.
+
+If a Content Security Policy forbids \code{blob:} workers, the shim is refused. In
+that case the wrapper falls back to constructing the original worker untouched and
+records it as \code{network-only}, so the page continues to work and the report
+remains truthful about what was not analysed. Worker instrumentation is one of
+only two places where the system changes what a page observes, and it can be
+disabled with the \code{instrumentWorkers} setting.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=black!55,rounded corners=2pt,fill=#1,align=center,minimum height=9mm,inner sep=3pt,text width=27mm},
+  box/.default={blue!6},
+  arr/.style={-{Stealth[length=2mm]},draw=black!70,thick},
+  lab/.style={font=\scriptsize\itshape,text=black!70}]
+\node[box=yellow!12] (page) {Page calls\\\code{new Worker(url)}};
+\node[box, right=9mm of page] (wrap) {Wrapped constructor\\builds \code{blob:} shim};
+\node[box, right=9mm of wrap] (shim) {Shim: install hooks,\\restore base URL,\\buffer messages};
+\node[box, below=10mm of shim] (orig) {\code{importScripts(url)}:\\page's own script runs};
+\node[box, left=9mm of orig] (cap) {\code{WebAssembly.*} call\\captured in worker};
+\node[box, left=9mm of cap] (bridge) {Private channel\\intercepted, sent\\to bridge};
+\node[box=red!7, below=10mm of wrap] (csp) {CSP refuses \code{blob:}?\\run original worker,\\report \code{network-only}};
+\draw[arr] (page) -- (wrap);
+\draw[arr] (wrap) -- node[above,lab]{start} (shim);
+\draw[arr] (shim) -- (orig);
+\draw[arr] (orig) -- (cap);
+\draw[arr] (cap) -- (bridge);
+\draw[arr,dashed] (wrap.south) -- ++(0,-0.2) -| ([xshift=-6mm]csp.north);
+\node[draw=black!25,dashed,rounded corners=3pt,fit=(shim)(orig)(cap),inner sep=5pt,label={[lab]above right:worker global scope}] {};
+\end{tikzpicture}
+\caption{Worker instrumentation. The worker the page requested still runs, but from a shim that first installs the capture and timing hooks. Captures return on a private channel that page listeners never see; a CSP refusal degrades to an untouched worker that is reported as not analysed.}\label{fig:worker}
+\end{figure}
+
+\subsection{Trust boundary and content-addressed storage}
+
+Everything that originates in the main world is forgeable by the page, so the
+isolated-world bridge validates message shape and size and the service worker
+treats each capture as untrusted input: it re-sniffs the format from the magic
+bytes \code{00 61 73 6d}, enforces a 16\,MB size cap, and recomputes the SHA-256
+digest itself. The digest, never the URL, is the artifact's identity. URLs are
+attacker-controlled, cache-busted and sometimes single-use; a content hash is none
+of these, so a module served under a thousand URLs is analysed once and every
+sighting is recorded against it.
+
+Storage uses IndexedDB with separate stores for artifact metadata, raw bytes,
+sightings, verdicts, runtime reports, an append-only activity log, and a mapping
+from page-side fingerprints to content hashes. Keeping the bytes is what makes
+re-scoring possible: runtime evidence arrives tens of seconds after capture, and
+re-running the rules needs the module again. Each stored verdict is versioned by
+the ruleset and model that produced it, so a rule change invalidates exactly the
+results it affects. Retention is bounded by least-recently-seen eviction at 300
+artifacts or 128\,MB.
+
+Figure~\ref{fig:dataflow} summarises the resulting data flow.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\textwidth]{figures/data-flow.png}
+\caption{Level-1 data-flow diagram. Captures are verified and stored (D1), analysed and scored; runtime reports are joined to content hashes through the fingerprint store (D2) and trigger re-scoring; verdicts and events (D3) feed the user interface. Upload to the backend is opt-in.}\label{fig:dataflow}
+\end{figure}
+
+% ================================================================ 6
+\section{Static and Behavioural Analysis Engine}\label{sec:engine}
+
+\subsection{Total decoding and structured control flow}
+
+The engine contains its own WebAssembly decoder: a LEB128-aware binary reader, a
+section parser, an opcode table covering the core, SIMD and threads proposals, and
+a function-body decoder. The decoder is \emph{total}: it either returns a faithful
+instruction list for a function or stops at the first byte it cannot account for
+and says so. It never guesses an operand width, because a wrong guess
+desynchronises the stream and every subsequent instruction becomes fiction. A
+section that fails to parse costs that section, not the module, and
+\code{analyzeWasm} never throws; a parse failure is a result.
+
+Because WebAssembly control flow is structured, the control-flow graph (CFG) of
+each function is built in one pass over the decoded instructions. The builder
+maintains a stack of open constructs; \code{block} and \code{if} create a merge
+target at their \code{end}, \code{loop} creates a target at its head, and each
+branch resolves its relative depth against the stack to add a forward edge or a
+back edge. Loop count, nesting depth, back edges and the instruction composition of
+each loop body follow directly. Analysis is \emph{budgeted}---a lesson from a corrupt WasmBench file that once caused a memory blow-up: it stops after
+a fixed instruction count and reports how many functions it skipped, so a hostile
+50\,MB module cannot hold the service worker open. The fraction of functions
+actually decoded is reported as \emph{coverage} with every verdict.
+
+The WAT text rendering a user sees in the dashboard is produced from the same
+decode, not by a separate tool, so the listing a reader inspects is exactly what
+the detector reasoned about.
+
+\subsection{Module features}\label{sec:features}
+
+From the decode and the CFGs the engine computes a fixed, versioned feature vector
+$\mathbf{x}\in\mathbb{R}^{73}$ that is shared by the rules and the classifier, so the
+two can never disagree about what they were shown. It contains: log-scaled size
+counts (bytes, instructions, functions, imports, exports); the module-wide shares of
+eleven opcode categories; loop and back-edge density, maximum nesting and the share
+of indirect calls; memory declarations (initial pages, whether a maximum exists,
+whether memory is shared, the number of \code{memory.grow} sites, the data-section
+share); stripping and coverage indicators; five properties of the selected kernel
+loop (Section~\ref{sec:kernel}); and the shares of a frozen vocabulary of
+38 opcodes chosen to separate arithmetic kernels from ordinary code. Counts are
+compressed with $\log(1+n)$ and ratios lie in $[0,1]$, so no column can dominate a
+fit merely through scale. For an instruction multiset $I$ and a category $k$ we
+write
+\begin{equation}
+\rho_k(I) = \frac{|\{\,i\in I : \mathrm{cat}(i)=k\,\}|}{|I|},
+\end{equation}
+so that, for example, $\rho_{\mathrm{bit}}(I)$ is the bitwise share and
+$\rho_{\mathrm{flt}}(I)$ the floating-point share.
+
+\subsection{Locating the compute kernel}\label{sec:kernel}
+
+The most informative single object in a mining module is its kernel loop. The
+first version of the selector ranked loops by $|L|\cdot\rho_{\mathrm{bit}}(L)$, and
+calibration against real modules showed this to be wrong: on a Rust module it
+selected a 53{,}000-instruction dispatch loop at 4\% bitwise---the largest function
+in the module, which says nothing about hashing. The selector therefore first
+applies a structural filter and only then ranks by density (Algorithm~\ref{alg:kernel}).
+
+\begin{algorithm}[t]
+\caption{Kernel-candidate selection}\label{alg:kernel}
+\begin{algorithmic}[1]
+\Require decoded functions $F$ with loop bodies from their CFGs
+\Ensure kernel candidate $L^\star$ or \textsc{none}
+\State $C \gets \emptyset$
+\For{each function $f\in F$ and each loop body $L$ of $f$}
+  \If{$|L|\ge 40$ \textbf{and} $\rho_{\mathrm{flt}}(L)=0$ \textbf{and} $\rho_{\mathrm{call}}(L)<0.02$}
+    \State $C \gets C\cup\{L\}$ \Comment{structurally a candidate kernel}
+  \EndIf
+\EndFor
+\If{$C=\emptyset$} \Return \textsc{none} \EndIf
+\State $L^\star \gets \arg\max_{L\in C}\ \rho_{\mathrm{bit}}(L)$ \Comment{rank by density, not size}
+\State \Return $L^\star$ with $|L^\star|$, $\rho_{\mathrm{bit}}$, $\rho_{\mathrm{int}}$, $\rho_{\mathrm{call}}$ as evidence
+\end{algorithmic}
+\end{algorithm}
+
+With ranking corrected, the same Rust module (the \code{resvg} renderer compiled
+with \code{wasm-bindgen}) surfaced a 631-instruction loop with 24.5\% shifts,
+rotations and XORs, 62.9\% integer arithmetic, no calls and no floating point.
+This is a legitimate image-codec routine, and it is \emph{statically
+indistinguishable} from a hashing kernel: checksums, compression and image filters
+all take this shape. This observation determined the structure of everything that
+follows.
+
+\subsection{Evidence-carrying rules}\label{sec:rules}
+
+Detection is performed by rules over $\mathbf{x}$. Each rule returns a finding with a
+weight $w$, a confidence $c\in[0,1]$, a plain-language summary, the technical
+evidence (the numbers that triggered it) and a literature reference. Table~\ref{tab:rules}
+lists the static rules. Three design choices follow from the image-codec finding.
+First, \code{hash-loop-density}, which fires on the kernel shape alone, is capped at
+a weight that cannot reach the high band, and its evidence states that compression
+takes the same shape. Second, escalation is moved to \code{mining-corroborated},
+which requires the kernel \emph{and} the infrastructure a miner needs: shared memory,
+atomics, a socket or message-transport import, or a module that exists only to run
+one loop. Third, \code{hash-primitive-symbols} is weighted low because Argon2,
+scrypt, Keccak and BLAKE2 are legitimate password-hashing primitives that also
+appear in miners.
+
+\begin{table}[t]
+\centering\small
+\caption{Static WebAssembly rules, their weights and what each measures.}\label{tab:rules}
+\begin{tabularx}{\textwidth}{@{}lr>{\raggedright\arraybackslash}X@{}}
+\toprule
+Rule & $w$ & Condition \\
+\midrule
+\code{known-miner-family} & 45 & Import, export or custom-section names of known mining families (CryptoNight, XMRig, \ldots) \\
+\code{mining-corroborated} & 40 & Compute kernel \emph{and} shared memory, atomics, a socket import, or a single-purpose module \\
+\code{bitwise-dominant-module} & 25 & Module-wide bitwise share above 12\% with little floating point \\
+\code{hash-loop-density} & 22 & Loop of $\ge$40 instructions, $\rho_{\mathrm{bit}}\ge 0.22$, $\rho_{\mathrm{int}}\ge 0.45$, no floats, no calls \\
+\code{shared-memory-parallelism} & 15 & Shared memory together with atomic instructions \\
+\code{socket-transport} & 15 & Imports naming a socket, stratum or message transport \\
+\code{hash-primitive-symbols} & 12 & Symbols naming Argon2, scrypt, Keccak or BLAKE2 \\
+\code{compute-kernel-surface} & 10 & A large looping body behind at most six exports \\
+\code{aggressive-memory-growth} & 10 & $\ge$256 pages requested, or \code{memory.grow} with no maximum \\
+\code{large-embedded-payload} & 8 & Data section over 256\,KB and over 40\% of the module \\
+\code{stripped-binary} & 4 & No name section; meaningful only alongside other findings \\
+\code{incomplete-coverage} & 0 & Functions not decoded; qualifies, never scores \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Saturating aggregation}\label{sec:aggregate}
+
+Findings are combined into a risk score that saturates:
+\begin{equation}\label{eq:score}
+R=\sum_{i} w_i\,c_i, \qquad S = 100\left(1-e^{-R/\tau}\right), \qquad \tau = 50,
+\end{equation}
+and $S$ is mapped to five bands: benign $[0,10)$, low $[10,25)$, medium $[25,50)$,
+high $[50,75)$ and critical $[75,100]$. Saturation encodes the principle of
+\emph{corroboration, not accumulation}: twelve weak hints cannot add up to an
+accusation, while one strong rule at full confidence ($R=45$, $S\approx59$) reaches
+high and critical requires two independent strong findings ($R=85$, $S\approx82$),
+as Figure~\ref{fig:score} shows. The constant $\tau$ was chosen so that these two
+properties hold for the weights in Table~\ref{tab:rules}. A score is never displayed
+alone: it is accompanied by its findings and by the coverage figure, so a partly
+analysed module says so rather than implying a clean result.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/score-curve.pdf}
+\caption{The saturating score of Eq.~(\ref{eq:score}) with its five bands. A single strong rule reaches the high band; reaching critical requires two independent strong findings, and additional weak findings move the score progressively less.}\label{fig:score}
+\end{figure}
+
+\subsection{Runtime corroboration}\label{sec:runtime}
+
+Static analysis cannot separate the image codec from the miner; what separates
+them is that the miner runs flat out for minutes across every core. Wasm-Sentry
+therefore measures four quantities from inside the page's world and inside every
+instrumented worker, and reports them to the service worker every ten seconds.
+
+\paragraph{Execution time in exports.} The instance's exports are reproduced with
+each function wrapped in a timer, preserving names, arity, key order and frozen
+null-prototype namespaces. For context $k$ observed over a window of length $T$,
+with accumulated execution time $e_k$, utilisation is expressed in
+\emph{core-equivalents}:
+\begin{equation}\label{eq:cores}
+U = \sum_k \min\!\left(1, \frac{e_k}{T}\right).
+\end{equation}
+Capping each context at one and summing, rather than averaging, prevents an idle
+main thread from hiding fan-out. Wrapping a function called in a hot loop could
+cost more than the call, so timing disables itself for a module after 20{,}000 calls
+averaging under 0.05\,ms; the accumulated total is then reported as a lower bound
+and every finding built on it says so.
+
+\paragraph{Scheduler starvation.} Each context requests a timer every second and
+records how late it arrives, $\delta = t_{\mathrm{fired}} - t_{\mathrm{scheduled}}$. A
+context executing a tight loop cannot service its own timers on time, and unlike a
+CPU counter this needs no permission.
+
+\paragraph{Fan-out and sockets.} The number of contexts executing the same module is
+compared with \code{navigator.hardwareConcurrency}, and socket hooks count opens and
+messages---never URLs or payloads.
+
+Page-side samples are keyed by fingerprint, because \code{crypto.subtle} is
+unavailable on plain-HTTP pages, and the service worker joins them to content
+hashes. When evidence changes, the module is re-analysed from its stored bytes and
+re-scored in a single rule pass, because the corroborating rule must see the static
+kernel and the measured execution together. Table~\ref{tab:runtime} lists the runtime
+rules. The key property is that \code{sustained-execution} alone cannot reach the
+high band: a video codec or physics engine legitimately saturates a core, so
+escalation still requires the static kernel.
+
+\begin{table}[t]
+\centering\small
+\caption{Runtime rules. Thresholds bound a measured mechanism and are deliberately conservative; they are not fitted to a labelled corpus.}\label{tab:runtime}
+\begin{tabularx}{\textwidth}{@{}lr>{\raggedright\arraybackslash}X@{}}
+\toprule
+Rule & $w$ & Condition \\
+\midrule
+\code{mining-runtime-corroborated} & 45 & Static kernel \emph{and} sustained execution, escalated by fan-out, timer starvation or socket traffic \\
+\code{sustained-execution} & 28 & $U\ge 0.5$ core-equivalents over at least 20\,s of observation \\
+\code{worker-fan-out} & 20 & Same module executing in at least half of \code{hardwareConcurrency} contexts \\
+\code{persistent-socket-traffic} & 12 & $\ge$10 socket messages alongside $\ge$5\,s of execution \\
+\code{runtime-not-yet-observed} & 0 & Watched for under 20\,s; states that runtime rules cannot yet apply \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Opt-in JavaScript and supply-chain analysis}
+
+A miner's loader is JavaScript, and a payload may hide entirely in a script. But a
+page's scripts can carry far more of a user's private business than a compiled
+module---an internal build, an authenticated application, a token in a bootstrap
+script---so JavaScript analysis is the one capture path that is \emph{off} until the
+user enables it (R5). When enabled, external scripts are never fetched; only their
+origin and whether they carry Subresource Integrity are recorded, facts already in
+the markup. What is read is code the page assembled itself: inline scripts and
+\code{new Function} bodies. Source is scanned lexically (no parser, hence no stack to
+overflow on hostile input), measured and discarded; only measurements and verdicts
+are stored, and JavaScript is never uploaded. \code{eval} is deliberately not hooked,
+because wrapping it turns every direct call into an indirect one and changes its
+scoping semantics.
+
+Calibration here is the inverse of the WebAssembly problem: almost all production
+JavaScript looks obfuscated to a naive test, being minified into one enormous line
+of one-character identifiers. Line length and Shannon entropy fail to separate the
+classes; every real bundle we measured sat between 4.7 and 5.4 bits per character,
+as did obfuscated code. The separator is \emph{escape density},
+\begin{equation}
+D = \frac{n_{\mathrm{esc}}}{n_{\mathrm{chars}}},
+\end{equation}
+the share of characters belonging to \code{\textbackslash x}, \code{\textbackslash u} and similar
+escape sequences. A minifier shortens code and has no reason to escape it; an
+obfuscator hides code, and hiding it means escaping it. The rule
+\code{js-obfuscated-source} fires at $D>5\%$, and further rules flag decoded-code
+execution (runtime evaluation together with base64 decoding, $w=30$), pool endpoints
+such as \code{stratum://} ($w=35$; a bare \code{wss://} is not matched), a
+miner-bootstrap shape (three or more of WebAssembly calls, worker construction, a
+\code{hardwareConcurrency} read and a socket, $w=25$), and unpinned third-party
+scripts ($w=6$).
+
+% ================================================================ 7
+\section{A Learned Opinion, Bounded}\label{sec:ml}
+
+\subsection{A linear model over the shared features}
+
+The classifier is an L2-regularised logistic regression over the same 73-dimensional
+vector the rules read:
+\begin{equation}
+\hat{p}(\mathbf{x}) = \sigma\!\left(\mathbf{w}^{\top}\mathbf{z}+b\right), \qquad
+\mathbf{z} = \frac{\mathbf{x}-\boldsymbol{\mu}}{\boldsymbol{\sigma}},
+\end{equation}
+\begin{equation}
+\mathcal{L}(\mathbf{w},b)=-\frac{1}{\sum_n \alpha_n}\sum_{n}\alpha_n\!\left[y_n\log\hat{p}_n+(1-y_n)\log(1-\hat{p}_n)\right]+\frac{\lambda}{2}\lVert\mathbf{w}\rVert_2^2 ,
+\end{equation}
+where $\alpha_n$ are class-balancing weights, $\lambda=0.01$, and the model is fitted by
+full-batch gradient descent for 400 epochs at a learning rate of 0.3. It is shipped
+as a few kilobytes of JSON and evaluated by a dot product. Linearity is a deliberate
+choice following \citet{rudin2019}: the reason for a score is a list of columns and
+how far each moved it, which is the same standard every rule meets. The
+standardisation statistics $\boldsymbol{\mu},\boldsymbol{\sigma}$ are fitted inside
+each training fold, never over the corpus, because fitting them globally leaks the
+test distribution into training \citep{arp2022}. The feature schema is versioned and
+inference refuses a model trained on a different schema.
+
+The model contributes to the verdict only through a rule, \code{classifier-opinion},
+which fires above $\hat{p}=0.6$ with weight 18---permanently below
+\code{hash-loop-density}. A model is an opinion about a module; the rules are
+measurements of one. The classifier may therefore raise a question but can never
+answer one alone.
+
+\subsection{Corpus construction and leakage control}\label{sec:corpus}
+
+Benign modules come from the filtered WasmBench release \citep{hilbig2021} plus a
+harvest of npm packages chosen to include \emph{hard negatives}: memory-hard and
+cryptographic libraries (\code{hash-wasm}, \code{argon2-browser}, libsodium) that
+look like mining kernels to a static detector and must not be confused with one.
+Malicious modules come from open-source miner repositories, the reproduction
+artefacts of prior studies, and modules carved from base64 in live mining pages.
+Every malicious label carries a one-sentence justification based on content (export
+tables and strings), not on where the file was found.
+
+Assembling the corpus exposed two defects that would each have invalidated earlier
+numbers. First, the benign set contained miners: a provenance keyword filter had
+removed only 27 WasmBench binaries, and a content check found 56 more verified
+miners among the ``benign'' files, nine of which export \code{\_cryptonight\_hash}
+outright. Second, the holdout split was biased by the clustering step: clustering
+kept the alphabetically first file per cluster, which in a hash-named corpus is the
+smallest hash, while the split held out hashes beginning with \code{0}, \code{1} or
+\code{2}. Survivors of large clusters therefore went to the holdout almost every
+time, and the holdout took 40\% of the malicious class. Keying the split on the
+hash's last digit reduced this to 23\% (17\% for benign).
+
+The pipeline then applies four stages: a filter that removes modules too small, too
+large or with insufficient decoding coverage; exact deduplication by SHA-256;
+near-duplicate clustering that keeps one representative per cluster of feature
+vectors with cosine similarity $\ge0.999$, following \citet{allamanis2019}; and the
+holdout split. Thirty candidates were excluded from \emph{both} classes, including
+instrumented copies of samples, stripped modules with no content evidence either
+way, and ambiguous wallet-or-miner modules. Section~\ref{sec:rq4} reports the
+effect of each stage.
+
+\subsection{An opcode-sequence transformer track}
+
+A second, larger model was designed to test whether sequence information adds to the
+bag-of-opcodes representation. It is a four-layer transformer encoder (model width 128,
+four heads, feed-forward width 512) over opcode token sequences with a classification
+token, pretrained by masked-opcode prediction \citep{devlin2019} on the unlabelled
+pool and then fine-tuned on the labelled training split, with the holdout and the
+near-duplicates of held-out samples excluded from pretraining. Sequences were
+extracted for 1{,}708 fine-tuning, 359 holdout and 5{,}966 pretraining modules. The
+deep model is admitted to the extension only if it beats \emph{both} the rules and
+the linear model on the same held-out set; it is a candidate for a slower tier behind
+the linear model, not a replacement for it.
+
+% ================================================================ 8
+\section{Evaluation}\label{sec:eval}
+
+\subsection{Setup and research questions}
+
+The engine and extension are written in TypeScript and built with esbuild and Vite;
+the user interface uses React. Experiments ran on a single developer laptop using
+Chrome (version 111 or later is required for main-world content scripts) and
+Node.js 22. The repository contains 270 automated tests---107 for the core engine,
+150 for the extension and 13 for the backend---all of which pass, with one test
+skipped by design in the classifier suite. We address five questions:
+
+\begin{description}[leftmargin=1.2em,itemsep=1pt]
+\item[RQ1] Does API-boundary capture observe modules on every delivery path, including workers, without breaking pages?
+\item[RQ2] Do the static rules keep real-world benign modules out of the high bands?
+\item[RQ3] Which miner families do the calibrated rules detect, and which do they miss?
+\item[RQ4] Does a learned classifier improve on the rules once leakage is controlled?
+\item[RQ5] Do the runtime and JavaScript measurements behave as designed, and at what cost?
+\end{description}
+
+\subsection{RQ1: Capture fidelity}
+
+A local testbed exercises every capture path against the built page hook, with no
+extension installed, and checks each one. The harness compiles modules in the page,
+in a classic worker, in a module worker and in a worker nested inside another worker,
+and then grinds a kernel in five workers for twelve seconds. Figure~\ref{fig:harness}
+shows a complete run: all checks pass, including that the module worker's start-up
+buffer delivered its reply, that the nested worker's relative fetch resolved against
+the restored base URL, that captures from a worker inside a worker reached the page,
+and that \emph{no internal message reached a page listener}. Runtime reports arrived
+from each grinding worker under its own context identity, and the busiest worker
+measured 12.0\,s of execution within the 12.0\,s window, a full core. When JavaScript
+analysis was enabled, inline scripts were read while a third-party script was noted
+without being fetched.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.54\textwidth]{figures/harness.png}
+\caption{Capture harness run against the built injector. Every capture path---page, classic, module and nested workers---passes, no internal message reaches a page listener, and runtime timing in the grinding workers matches wall-clock time.}\label{fig:harness}
+\end{figure}
+
+Four fixture modules isolate the decision logic (Table~\ref{tab:testbed}). The benign
+floating-point module scores zero; a bare integer loop stays below the high band,
+because a loop alone is not evidence; the kernel with a pool import but no threads
+reaches high at about 51; and the full miner with shared memory, atomics and a pool
+import reaches about 63, with \code{mining-corroborated} as its leading finding.
+
+\begin{table}[t]
+\centering\small
+\caption{Verdicts for the testbed fixtures.}\label{tab:testbed}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+Fixture & Shape & Verdict \\
+\midrule
+\code{benign.wasm} & Floating-point arithmetic, no loops & 0/100, benign \\
+\code{kernel-only.wasm} & A short integer loop and nothing else & below high \\
+\code{miner-no-threads.wasm} & Integer kernel and a pool import & $\approx$51/100, high \\
+\code{miner.wasm} & Integer kernel, shared memory, atomics, pool import & $\approx$63/100, high \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{RQ2: Calibration on real-world benign modules}
+
+Static thresholds were set against real compiled output rather than intuition.
+Table~\ref{tab:real} reports two representative production modules from different
+toolchains. SQLite compiled with Emscripten has a 2.8\% bitwise share and scores 6
+(benign). The \code{resvg} renderer compiled from Rust scores 21 (low), and its only
+non-trivial finding is \code{hash-loop-density} on the image-codec loop discussed in
+Section~\ref{sec:kernel}, with evidence text stating that compression routines take the
+same shape. Before the kernel selector and weight cap were corrected the same module
+scored 39 with an accusation; after, it scores 21 with an explanation.
+Figure~\ref{fig:cli} shows the command-line inspector on a release build of the same
+library, producing the same finding.
+
+\begin{table}[t]
+\centering\small
+\caption{Static analysis of real-world benign modules.}\label{tab:real}
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+Module & Toolchain & Size & Bitwise & Float & Verdict \\
+\midrule
+\code{sql-wasm.wasm} & SQLite, Emscripten (C) & 643\,KB & 2.8\% & 0.6\% & 6/100, benign \\
+\code{index\_bg.wasm} & resvg, wasm-bindgen (Rust) & 2.4\,MB & 3.7\% & 4.0\% & 21/100, low \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.74\textwidth]{figures/cli-inspect.png}
+\caption{Command-line inspection of a release build of resvg. The image-codec loop is reported with its measured composition and the caveat that compression routines share the shape; the module is scored low rather than accused.}\label{fig:cli}
+\end{figure}
+
+\subsection{RQ3: Rule coverage across miner families}\label{sec:rq3}
+
+We scored all 76 verified malicious samples with the static rules before
+clustering (Figure~\ref{fig:family}). The rules flag every CryptoNight sample at
+medium or above---38 of 38, with scores from 39 to 80---including the variants whose
+API is renamed to a random string and those whose export names are minified. This
+matters because renaming defeats name-based signatures; the kernel-shape and
+corroboration rules carry these samples. Both Argon2d (Nimiq) samples score 30
+(medium), and one of two RandomX samples is flagged.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/family-coverage.pdf}
+\caption{Static-rule coverage by miner family over all 76 verified samples. The rules, calibrated on CryptoNight, find every CryptoNight variant including renamed and minified builds, but score every Equihash miner as benign.}\label{fig:family}
+\end{figure}
+
+The rules score every one of the 31 Equihash miners as benign (5--10), and miss the
+remaining three singletons (\code{webminer\_v1}, minero.cc and a yespower
+\code{power2b} build). The explanation is structural: Equihash is memory-bound
+sorting and collision search, not a tight bitwise loop, so \code{hash-loop-density}
+has nothing to fire on and the kernel selector finds no candidate. This is a rule gap
+that a corpus of this size is large enough to demonstrate, and closing it does not
+require a model---it requires a rule for the memory-access shape of collision search.
+It also shows why runtime corroboration is needed: an Equihash miner running in
+the browser would still exhibit sustained, fanned-out execution.
+
+\subsection{RQ4: Learned classifier versus rules}\label{sec:rq4}
+
+Figure~\ref{fig:funnel} traces the corpus through the pipeline of
+Section~\ref{sec:corpus}. Of 8{,}361 benign and 76 malicious modules assembled,
+filtering removed 649 modules as too small, 118 for low coverage and 65 as too
+large. Exact deduplication removed none, but near-duplicate clustering collapsed
+the malicious class from 76 files to 20 representatives: \emph{seventy-six samples
+are twenty programs}. After the holdout split, 14 malicious modules remain for
+training---below the minimum of 25 we set before running the trainer at all. The
+npm harvest added 63 benign modules, of which 27 survived as training hard
+negatives, 22 of them carved from \code{hash-wasm}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/corpus-funnel.pdf}
+\caption{Corpus size through each preprocessing stage. Near-duplicate clustering reduces the malicious class from 76 files to 20 distinct programs; the training split holds 14, below the predetermined floor of 25.}\label{fig:funnel}
+\end{figure}
+
+We compare the classifier with the rules under five-fold cross-validation on the
+training split, scoring both on identical folds (Table~\ref{tab:clf},
+Figure~\ref{fig:clf}). On the original benign pool the classifier reaches precision
+0.302, recall 0.929 and F1 0.456 against 0.167, 0.214 and 0.188 for the rules. Adding
+the memory-hard hash libraries as hard negatives costs the classifier two detections
+and three additional false alarms, lowering F1 to 0.379; the rules are almost
+unaffected (0.176). The second pair of rows is the result we report, because hard
+negatives are exactly the test that separates learning ``mining'' from learning
+``hashing''.
+
+\begin{table}[t]
+\centering\small
+\caption{Five-fold cross-validation on the training split, rules and classifier scored on the same folds. TP, FP and FN are summed over folds; 14 positives in every configuration.}\label{tab:clf}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Configuration & Benign & Prec. & Rec. & F1 & AUC & TP & FP & FN \\
+\midrule
+Classifier & 1{,}694 & 0.302 & 0.929 & 0.456 & 0.995 & 13 & 30 & 1 \\
+Rules & 1{,}694 & 0.167 & 0.214 & 0.188 & 0.716 & 3 & 15 & 11 \\
+\addlinespace
+Classifier + hard negatives & 1{,}721 & 0.250 & 0.786 & 0.379 & 0.989 & 11 & 33 & 3 \\
+Rules + hard negatives & 1{,}721 & 0.150 & 0.214 & 0.176 & 0.714 & 3 & 17 & 11 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/classifier-vs-rules.pdf}
+\caption{Classifier and rules on identical folds, with and without npm hard negatives. The classifier dominates on recall and AUC; precision remains low for both once the base rate is considered.}\label{fig:clf}
+\end{figure}
+
+Two observations temper this result. The first concerns the base rate
+\citep{axelsson2000}. Thirty-three false alarms over 1{,}721 benign modules is a
+false-positive rate of 1.9\%. If, purely for illustration, one module in a thousand
+encountered in browsing were a miner, the positive predictive value at the measured
+operating point would be
+\begin{equation}
+\mathrm{PPV}=\frac{\mathrm{TPR}\cdot\pi}{\mathrm{TPR}\cdot\pi+\mathrm{FPR}\cdot(1-\pi)}
+=\frac{0.786\times0.001}{0.786\times0.001+0.019\times0.999}\approx 0.04,
+\end{equation}
+so roughly 96\% of the alerts a user saw would be wrong. The second concerns what the
+model learned. Its strongest weights were on \code{log\_memoryInitialPages},
+\code{log\_kernel\_loopSize}, \code{memory\_bounded}, \code{op\_i32.shl} and
+\code{op\_i64.load}, with \code{stripped} at $-0.30$. Memory shape is a genuine
+CryptoNight signal (the 2\,MiB scratchpad), but it is also exactly the kind of
+collection artefact \citet{arp2022} warn against, and with 14 positives the two cannot
+be distinguished. We therefore did not evaluate the holdout, and no model ships: the
+evaluation infrastructure exists so that this decision can be revisited when the
+malicious class reaches at least 25, and ideally 60, distinct programs.
+
+The transformer track was not run to completion. A CPU pretraining run reached two
+epochs with validation masked-opcode loss falling from 2.05 to 1.81, against 3.78 for
+uniform guessing, before the machine ran short of memory. No fine-tuning or
+cross-validation was performed, and with 14 training positives such a comparison
+could not have supported a conclusion either way.
+
+\subsection{RQ5: Runtime and JavaScript measurements, and their cost}
+
+\paragraph{Runtime.} Driving the built extension in Chrome against a fixture that
+genuinely spins (Table~\ref{tab:rt}), all eight grinding workers---one per two
+cores---reported under distinct context identities; the busiest worker measured a full
+core over the window; and on a hot-loop module, timing disabled itself after 20{,}000
+calls averaging under 0.05\,ms. Figure~\ref{fig:rtjs}(a) shows the resulting popup
+after a grind: five contexts, 60\,s of accumulated execution in a 12\,s window
+(5.00 core-equivalents), \code{worker-fan-out} firing, and
+\code{runtime-not-yet-observed} still present because the 20\,s observation floor had
+not elapsed. The mechanism measures what it claims to the resolution the rules need;
+whether 0.5 core-equivalents over 20\,s is the right line for real cryptojacking
+remains open, since the thresholds have not been fitted to live mining samples.
+
+\begin{table}[t]
+\centering\small
+\caption{Runtime monitoring measured in Chrome against a spinning fixture.}\label{tab:rt}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Measurement & Observed \\
+\midrule
+Grinding workers, one per two cores & 8 of 8 reported, each under its own context identity \\
+Execution in the busiest worker & 12.0\,s within a 12.0\,s window, i.e.\ one full core \\
+Overhead control on a hot-loop module & Timing disabled after 20{,}000 calls averaging $<$0.05\,ms \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{JavaScript.} Figure~\ref{fig:escape} shows escape density for four
+production bundles from the project's own dependency tree and two obfuscated
+payloads built the way an obfuscator writes them. \code{ajv.min.js} contains a
+119{,}360-character line yet only 0.93\% escapes; \code{typescript.js} is 8.9\,MB at
+0.006\%. The payloads measure 54.8\% and 98.9\%. The 5\% threshold therefore sits
+5.4$\times$ above the worst real bundle and 11$\times$ below the mildest payload. None
+of the four bundles calls \code{eval} or \code{atob}, which is what makes the
+decoded-execution rule safe at weight 30. These measurements are encoded as test
+assertions, so a threshold change breaks a test rather than silently invalidating a
+document. Figure~\ref{fig:rtjs}(b) shows an obfuscated inline loader scored 60 with
+both findings and their measurements.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/escape-density.pdf}
+\caption{Escape density separates obfuscated payloads from production bundles by more than an order of magnitude on each side of the 5\% threshold, where line length and entropy do not.}\label{fig:escape}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+\centering\includegraphics[height=5.2cm]{figures/runtime-findings.png}
+\caption{Runtime findings after a grind with worker fan-out}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+\centering\includegraphics[height=5.2cm]{figures/js-findings.png}
+\caption{Findings for an obfuscated inline loader}
+\end{subfigure}
+\caption{Behavioural and JavaScript findings in the popup. Each finding is tagged by its source (rule or behaviour), states its confidence, and ends with the measurements behind it: contexts, executing time and core-equivalents in (a); escape share, entropy and evaluation sites in (b).}\label{fig:rtjs}
+\end{figure}
+
+\paragraph{Cost.} Table~\ref{tab:perf} summarises performance. The engine has no
+runtime dependencies; the minified service worker, including the complete engine,
+is 58\,KB and the page hook 19\,KB. Parsing is fast enough for interactive use:
+643\,KB of Emscripten SQLite (1{,}879 functions, 285{,}184 instructions) parses in
+165\,ms, and 2.4\,MB of Rust (1{,}433 functions, 975{,}433 instructions) in 399\,ms,
+roughly 1.7--2.4 million instructions per second with no warnings. Capture work is
+deferred off the page's critical path, and runtime reports are sent every ten
+seconds per context.
+
+\begin{table}[t]
+\centering\small
+\caption{Performance and footprint.}\label{tab:perf}
+\begin{tabular}{@{}lr@{\hspace{2.2em}}lr@{}}
+\toprule
+Characteristic & Value & Characteristic & Value \\
+\midrule
+Engine runtime dependencies & 0 & Max.\ artifact size & 16\,MB \\
+Service worker incl.\ engine & 58\,KB & Capture rate limit & 60/min/frame \\
+Main-world hook & 19\,KB & Runtime report interval & 10\,s \\
+Parse: SQLite, 643\,KB & 165\,ms & Retention bound & 300 / 128\,MB \\
+Parse: resvg, 2.4\,MB & 399\,ms & Script bundle build & $\approx$15\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Presenting verdicts to users}
+
+The interface is designed around R3. Wasm-Sentry communicates through three channels of increasing
+intrusiveness. The toolbar badge shows the number of modules on the current page,
+coloured by the worst band. A desktop notification fires only for the high and
+critical bands, names the finding rather than just the score, and is de-duplicated
+per site and module so a reload never notifies twice; a tool that notifies on every
+page trains its user to dismiss it unread. The popup (Figure~\ref{fig:popup}) gives
+per-page detail: a score gauge with a one-sentence summary, each module with its
+hash, origin and capture method, and each finding with a plain-language title, a
+confidence and an expandable technical section containing the evidence and the
+literature reference behind the rule.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+\centering\includegraphics[height=5.4cm]{figures/popup.png}
+\caption{Scorecard summary}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+\centering\includegraphics[height=5.4cm]{figures/popup-evidence.png}
+\caption{Expanded technical evidence}
+\end{subfigure}
+\caption{The popup Privacy Scorecard for the testbed miner. The headline verdict (63/100) is explained by findings whose technical details state the measured loop size, bitwise and integer shares, shared memory, atomics and transport import.}\label{fig:popup}
+\end{figure}
+
+The dashboard (Figure~\ref{fig:dashboard}) is the full view: live status, an
+activity feed of every capture, analysis and alert across all tabs, and every module
+ever seen. Its module view (Figure~\ref{fig:module}) shows the structural metrics,
+every finding and the WAT disassembly rendered from the same decode the detector
+used, so a reader can verify a claim such as ``a 155-instruction loop that is 31.1\%
+bitwise'' against the code itself.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.56\textwidth]{figures/dashboard.png}
+\caption{Dashboard with summary tiles, an activity sparkline and a feed of captures, analyses and alerts across tabs, including worker captures.}\label{fig:dashboard}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.68\textwidth]{figures/module-detail.png}
+\caption{Module detail view: structural metrics, the four findings for the testbed miner, and the WAT disassembly showing the shared memory declaration and the pool transport import that the findings cite.}\label{fig:module}
+\end{figure}
+
+% ================================================================ 9
+\section{Discussion}\label{sec:discussion}
+
+\subsection{Lessons}
+
+\paragraph{Static analysis has a measurable ceiling.} The most consequential result of
+this work is negative: a legitimate image codec contains a loop with the same size,
+bitwise share, integer share, call ratio and floating-point share as a hashing
+kernel. Any detector that escalates on kernel shape alone will accuse such modules.
+The ceiling is not a property of our features; it is a property of the programs. The
+structural response---capping shape-only rules and requiring corroboration---is
+reusable by any static detector.
+
+\paragraph{Corroboration is a better aggregation principle than summation.} A
+saturating score that requires independent strong evidence for the top bands made the
+system's behaviour predictable and explainable: a user can see that a module is high
+because it has a kernel \emph{and} shared memory \emph{and} a pool import, and that
+removing any one would change the verdict.
+
+\paragraph{Data quality dominates model choice.} Two defects in corpus assembly, each
+invisible from aggregate metrics, would have invalidated earlier comparisons: miners
+labelled benign, and a split that systematically routed cluster survivors into the
+holdout. Near-duplicate clustering then revealed that the malicious class was a
+quarter of its apparent size. These findings echo \citet{arp2022} and
+\citet{allamanis2019}, and they mattered more than any choice of classifier.
+
+
+\subsection{Limitations and threats to validity}
+
+\begin{itemize}[leftmargin=1.6em]
+\item \textbf{Corpus size.} The malicious class contains 20 distinct programs after
+clustering and 14 in training. All classification numbers describe this corpus only
+and are not detection rates.
+\item \textbf{Family bias.} Rules were calibrated on CryptoNight; Equihash and several
+singleton families are not detected statically.
+\item \textbf{Uncalibrated runtime thresholds.} The runtime mechanism is measured, but
+its thresholds are conservative choices, not fits to live mining samples.
+\item \textbf{Scope.} Experiments used one machine and one browser family. A kernel that waits many minutes before starting is
+observed only if the tab is still open when it does.
+\item \textbf{Blind spots by design.} Workers whose shim is refused by CSP, and payloads
+inside external third-party bundles (which are never fetched), are reported as not
+analysed rather than inspected.
+\item \textbf{Adaptive adversaries.} An attacker aware of the rules could throttle
+execution below 0.5 core-equivalents or split the kernel across many small functions;
+throttling reduces the harm, and splitting raises the call ratio that the kernel filter
+measures, but neither is ruled out.
+\end{itemize}
+
+\subsection{Privacy and ethical considerations}
+
+A security tool that observes every module a page executes is itself a potential
+exfiltration channel. Wasm-Sentry runs locally, stores captured bytes only in the
+browser's IndexedDB, and uploads nothing unless the user enables upload. JavaScript
+analysis is off by default; when on, it never fetches external scripts, discards
+source after measurement and never uploads it. Socket monitoring records counts, not
+URLs or payloads. Malicious samples in the corpus were obtained from public
+repositories, published research artefacts and public pages, and one file that host
+antivirus quarantined on extraction was excluded rather than handled further.
+
+% ================================================================ 10
+\section{Conclusion and Future Directions}\label{sec:conclusion}
+
+This paper presented Wasm-Sentry, an in-browser system that captures WebAssembly at
+the API boundary---including inside Web Workers---decodes it with a total,
+dependency-free engine, and explains every verdict with the measurements behind it.
+Calibration against real modules showed that kernel shape alone cannot separate a
+miner from an image codec, and the system therefore escalates only on corroborated
+evidence: a kernel together with mining infrastructure, or a kernel together with
+sustained, fanned-out execution. The rules detect all 38 CryptoNight samples in our
+corpus, including renamed and minified builds, while scoring real SQLite and Rust
+modules as benign and low; they miss Equihash entirely, a gap we have characterised.
+A linear classifier outperformed the rules under leakage-controlled cross-validation,
+but with 14 distinct training positives and a 1.9\% false-positive rate it was not
+shipped---a decision the evaluation infrastructure was built to make visible.
+
+Future work follows directly from these results: a rule for the memory-access shape
+of collision search to cover Equihash; growing the malicious class in distinct
+programs rather than files, through collaboration with the authors of prior datasets
+and by compiling reference miners at several optimisation levels; calibrating the
+runtime thresholds against live samples in a real browser; completing the transformer
+track on GPU hardware and admitting it only if it beats both existing tiers on the
+holdout; and extending the capture layer to other browser engines.
+
+\section*{Acknowledgements}
+The authors thank the Department of Information Science and Engineering, Bangalore
+Institute of Technology, for its support and facilities during this work, and the
+authors of WasmBench and of the prior cryptojacking studies whose published artefacts
+made the corpus possible.
+
+\section*{Declarations}
+\noindent\textbf{Funding:} none. \textbf{Competing interests:} none. \textbf{Code availability:} the engine, extension, backend, testbed and corpus tooling are maintained in the project repository; no trained model is distributed.
+
+% ---------------------------------------------------------------- references
+\renewcommand{\refname}{References}
+\begin{thebibliography}{99}
+\footnotesize
+
+\bibitem[Allamanis(2019)]{allamanis2019}
+Allamanis, M. 2019. The adverse effects of code duplication in machine learning models of code. In \emph{Proceedings of the ACM SIGPLAN International Symposium on New Ideas, New Paradigms, and Reflections on Programming and Software (Onward!)}, pp.\ 143--153.
+
+\bibitem[Arp et~al.(2022)]{arp2022}
+Arp, D., E.~Quiring, F.~Pendlebury, A.~Warnecke, F.~Pierazzi, C.~Wressnegger, L.~Cavallaro, and K.~Rieck. 2022. Dos and don'ts of machine learning in computer security. In \emph{31st USENIX Security Symposium}, pp.\ 3971--3988.
+
+\bibitem[Axelsson(2000)]{axelsson2000}
+Axelsson, S. 2000. The base-rate fallacy and the difficulty of intrusion detection. \emph{ACM Transactions on Information and System Security}~3(3): 186--205.
+
+\bibitem[Bhansali et~al.(2022)]{bhansali2022}
+Bhansali, S., A.~Aris, A.~Acar, H.~Oz, and A.S. Uluagac. 2022. A first look at code obfuscation for WebAssembly. In \emph{Proceedings of the 15th ACM Conference on Security and Privacy in Wireless and Mobile Networks (WiSec)}, pp.\ 140--145.
+
+\bibitem[Bijmans et~al.(2019)]{bijmans2019}
+Bijmans, H.L.J., T.M. Booij, and C.~Doerr. 2019. Inadvertently making cyber criminals rich: A comprehensive study of cryptojacking campaigns at internet scale. In \emph{28th USENIX Security Symposium}, pp.\ 1627--1644.
+
+\bibitem[Brito et~al.(2022)]{brito2022wasmati}
+Brito, T., P.~Lopes, N.~Santos, and J.F. Santos. 2022. Wasmati: An efficient static vulnerability scanner for WebAssembly. \emph{Computers \& Security}~118: 102745.
+
+\bibitem[Devlin et~al.(2019)]{devlin2019}
+Devlin, J., M.W. Chang, K.~Lee, and K.~Toutanova. 2019. BERT: Pre-training of deep bidirectional transformers for language understanding. In \emph{Proceedings of NAACL-HLT}, pp.\ 4171--4186.
+
+\bibitem[Eskandari et~al.(2018)]{eskandari2018}
+Eskandari, S., A.~Leoutsarakos, T.~Mursch, and J.~Clark. 2018. A first look at browser-based cryptojacking. In \emph{IEEE European Symposium on Security and Privacy Workshops (EuroS\&PW)}, pp.\ 58--66.
+
+\bibitem[Haas et~al.(2017)]{haas2017}
+Haas, A., A.~Rossberg, D.L. Schuff, B.L. Titzer, M.~Holman, D.~Gohman, L.~Wagner, A.~Zakai, and J.F. Bastien. 2017. Bringing the web up to speed with WebAssembly. In \emph{Proceedings of the 38th ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)}, pp.\ 185--200.
+
+\bibitem[Hilbig et~al.(2021)]{hilbig2021}
+Hilbig, A., D.~Lehmann, and M.~Pradel. 2021. An empirical study of real-world WebAssembly binaries: Security, languages, use cases. In \emph{Proceedings of the Web Conference (WWW)}, pp.\ 2696--2708.
+
+\bibitem[Hong et~al.(2018)]{hong2018}
+Hong, G., Z.~Yang, S.~Yang, L.~Zhang, Y.~Nan, Z.~Zhang, M.~Yang, Y.~Zhang, Z.~Qian, and H.~Duan. 2018. How you get shot in the back: A systematical study about cryptojacking in the real world. In \emph{Proceedings of the ACM Conference on Computer and Communications Security (CCS)}, pp.\ 1701--1713.
+
+\bibitem[Kharraz et~al.(2019)]{kharraz2019}
+Kharraz, A., Z.~Ma, P.~Murley, C.~Lever, J.~Mason, A.~Miller, N.~Borisov, M.~Antonakakis, and M.~Bailey. 2019. Outguard: Detecting in-browser covert cryptocurrency mining in the wild. In \emph{Proceedings of the World Wide Web Conference (WWW)}, pp.\ 840--852.
+
+\bibitem[Konoth et~al.(2018)]{konoth2018}
+Konoth, R.K., E.~Vineti, V.~Moonsamy, M.~Lindorfer, C.~Kruegel, H.~Bos, and G.~Vigna. 2018. MineSweeper: An in-depth look into drive-by cryptocurrency mining and its defense. In \emph{Proceedings of the ACM Conference on Computer and Communications Security (CCS)}, pp.\ 1714--1730.
+
+\bibitem[Lehmann and Pradel(2019)]{lehmann2019wasabi}
+Lehmann, D. and M.~Pradel. 2019. Wasabi: A framework for dynamically analyzing WebAssembly. In \emph{Proceedings of the 24th International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS)}, pp.\ 1045--1058.
+
+\bibitem[Lehmann et~al.(2020)]{lehmann2020}
+Lehmann, D., J.~Kinder, and M.~Pradel. 2020. Everything old is new again: Binary security of WebAssembly. In \emph{29th USENIX Security Symposium}, pp.\ 217--234.
+
+\bibitem[Lundberg and Lee(2017)]{lundberg2017}
+Lundberg, S.M. and S.I. Lee. 2017. A unified approach to interpreting model predictions. In \emph{Advances in Neural Information Processing Systems}~30.
+
+\bibitem[Musch et~al.(2019)]{musch2019dimva}
+Musch, M., C.~Wressnegger, M.~Johns, and K.~Rieck. 2019. New kid on the web: A study on the prevalence of WebAssembly in the wild. In \emph{Detection of Intrusions and Malware, and Vulnerability Assessment (DIMVA)}, pp.\ 23--42. Springer.
+
+\bibitem[Naseem et~al.(2021)]{naseem2021}
+Naseem, F.N., A.~Aris, L.~Babun, E.~Tekiner, and A.S. Uluagac. 2021. MINOS: A lightweight real-time cryptojacking detection system. In \emph{Network and Distributed System Security Symposium (NDSS)}.
+
+\bibitem[Ohm et~al.(2020)]{ohm2020}
+Ohm, M., H.~Plate, A.~Sykosch, and M.~Meier. 2020. Backstabber's knife collection: A review of open source software supply chain attacks. In \emph{Detection of Intrusions and Malware, and Vulnerability Assessment (DIMVA)}, pp.\ 23--43. Springer.
+
+\bibitem[Papadopoulos et~al.(2019)]{papadopoulos2019}
+Papadopoulos, P., P.~Ilia, and E.~Markatos. 2019. Truth in web mining: Measuring the profitability and the imposed overheads of cryptojacking. In \emph{Information Security Conference (ISC)}, pp.\ 277--296. Springer.
+
+\bibitem[Pendlebury et~al.(2019)]{pendlebury2019}
+Pendlebury, F., F.~Pierazzi, R.~Jordaney, J.~Kinder, and L.~Cavallaro. 2019. TESSERACT: Eliminating experimental bias in malware classification across space and time. In \emph{28th USENIX Security Symposium}, pp.\ 729--746.
+
+\bibitem[Raff et~al.(2018)]{raff2018}
+Raff, E., J.~Barker, J.~Sylvester, R.~Brandon, B.~Catanzaro, and C.~Nicholas. 2018. Malware detection by eating a whole EXE. In \emph{AAAI Workshop on Artificial Intelligence for Cyber Security}.
+
+\bibitem[Ribeiro et~al.(2016)]{ribeiro2016}
+Ribeiro, M.T., S.~Singh, and C.~Guestrin. 2016. ``Why should I trust you?'': Explaining the predictions of any classifier. In \emph{Proceedings of the ACM SIGKDD International Conference on Knowledge Discovery and Data Mining}, pp.\ 1135--1144.
+
+\bibitem[Romano et~al.(2020)]{romano2020minerray}
+Romano, A., Y.~Zheng, and W.~Wang. 2020. MinerRay: Semantics-aware analysis for ever-evolving cryptojacking detection. In \emph{Proceedings of the 35th IEEE/ACM International Conference on Automated Software Engineering (ASE)}, pp.\ 1129--1140.
+
+\bibitem[Romano et~al.(2022)]{romano2022wobfuscator}
+Romano, A., D.~Lehmann, M.~Pradel, and W.~Wang. 2022. Wobfuscator: Obfuscating JavaScript malware via opportunistic translation to WebAssembly. In \emph{IEEE Symposium on Security and Privacy (S\&P)}, pp.\ 1574--1589.
+
+\bibitem[Rossberg(2019)]{rossberg2019}
+Rossberg, A. (Ed.) 2019. \emph{WebAssembly Core Specification}. W3C Recommendation, World Wide Web Consortium.
+
+\bibitem[Rudin(2019)]{rudin2019}
+Rudin, C. 2019. Stop explaining black box machine learning models for high stakes decisions and use interpretable models instead. \emph{Nature Machine Intelligence}~1(5): 206--215.
+
+\bibitem[R{\"u}th et~al.(2018)]{ruth2018}
+R{\"u}th, J., T.~Zimmermann, K.~Wolsing, and O.~Hohlfeld. 2018. Digging into browser-based crypto mining. In \emph{Proceedings of the Internet Measurement Conference (IMC)}, pp.\ 70--76.
+
+\bibitem[Sommer and Paxson(2010)]{sommer2010}
+Sommer, R. and V.~Paxson. 2010. Outside the closed world: On using machine learning for network intrusion detection. In \emph{IEEE Symposium on Security and Privacy}, pp.\ 305--316.
+
+\bibitem[Tekiner et~al.(2021)]{tekiner2021}
+Tekiner, E., A.~Acar, A.S. Uluagac, E.~Kirda, and A.A. Selcuk. 2021. SoK: Cryptojacking malware. In \emph{IEEE European Symposium on Security and Privacy (EuroS\&P)}, pp.\ 120--139.
+
+\bibitem[Vaswani et~al.(2017)]{vaswani2017}
+Vaswani, A., N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.N. Gomez, {\L}.~Kaiser, and I.~Polosukhin. 2017. Attention is all you need. In \emph{Advances in Neural Information Processing Systems}~30.
+
+\bibitem[Wang et~al.(2018)]{wang2018seismic}
+Wang, W., B.~Ferrell, X.~Xu, K.W. Hamlen, and S.~Hao. 2018. SEISMIC: SEcure In-lined Script Monitors for Interrupting Cryptojacks. In \emph{European Symposium on Research in Computer Security (ESORICS)}, pp.\ 122--142. Springer.
+
+\end{thebibliography}
+
+\end{document}
