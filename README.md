@@ -47,6 +47,9 @@ Then load the extension:
 After a rebuild, click the reload icon on the extension's card and refresh any
 open pages, so Chrome picks up the new version.
 
+To try it on harmless samples, run `npm run testbed` and open
+<http://localhost:8080>.
+
 Chrome 111 or newer is required — the capture hook relies on `"world": "MAIN"`
 content scripts.
 
