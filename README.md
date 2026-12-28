@@ -59,6 +59,9 @@ The samples score as follows, from the rules alone:
 | `miner-no-threads.wasm` | 51, high |
 | `miner.wasm` | 63, high |
 
+The popup covers the current page and lists only modules that scored above
+zero. The dashboard lists every stored module.
+
 Chrome 111 or newer is required — the capture hook relies on `"world": "MAIN"`
 content scripts.
 
