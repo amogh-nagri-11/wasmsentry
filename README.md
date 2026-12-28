@@ -62,6 +62,10 @@ The samples score as follows, from the rules alone:
 The popup covers the current page and lists only modules that scored above
 zero. The dashboard lists every stored module.
 
+Each finding is labelled by the layer that produced it: **Rule** for the code
+itself, **Behavior** for what it did while running, and **AI** for the optional
+classifier.
+
 Chrome 111 or newer is required — the capture hook relies on `"world": "MAIN"`
 content scripts.
 
