@@ -50,6 +50,15 @@ open pages, so Chrome picks up the new version.
 To try it on harmless samples, run `npm run testbed` and open
 <http://localhost:8080>.
 
+The samples score as follows, from the rules alone:
+
+| Sample | Score |
+|---|---|
+| `benign.wasm` | 0, benign |
+| `kernel-only.wasm` | 0, benign |
+| `miner-no-threads.wasm` | 51, high |
+| `miner.wasm` | 63, high |
+
 Chrome 111 or newer is required — the capture hook relies on `"world": "MAIN"`
 content scripts.
 
